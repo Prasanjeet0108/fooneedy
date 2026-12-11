@@ -1,0 +1,230 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  FoodBridge infrastructure: private S3 bucket for food photos, SNS topic for
+  allocation alerts, RDS PostgreSQL with credentials in Secrets Manager, and a
+  least-privilege IAM instance profile for the Elastic Beanstalk app servers.
+
+Parameters:
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+    Description: VPC for the database and app servers (the default VPC is fine).
+  SubnetIds:
+    Type: List<AWS::EC2::Subnet::Id>
+    Description: At least two subnets in different Availability Zones (required by RDS).
+  DbInstanceClass:
+    Type: String
+    Default: db.t4g.micro
+    Description: RDS instance size.
+  DbEngineVersion:
+    Type: String
+    Default: "16"
+    Description: PostgreSQL major version.
+  DbAllocatedStorage:
+    Type: Number
+    Default: 20
+    MinValue: 20
+    Description: Database storage in GiB.
+  DbDeletionProtection:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+    Description: Set to true for a real production database.
+  PhotoRetentionDays:
+    Type: Number
+    Default: 30
+    MinValue: 1
+    Description: Food photos are only useful while the food is fresh; delete them after this many days.
+  CorsAllowedOrigin:
+    Type: String
+    Default: "*"
+    Description: Origin allowed to upload photos straight to S3 from the browser (e.g. https://foodbridge.example.org).
+  NotificationEmail:
+    Type: String
+    Default: ""
+    Description: Optional ops mailbox subscribed to every allocation event. Leave empty to skip.
+
+Conditions:
+  HasNotificationEmail: !Not [!Equals [!Ref NotificationEmail, ""]]
+
+Resources:
+  # ---------------------------------------------------------------- S3 ---
+  PhotoBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      CorsConfiguration:
+        CorsRules:
+          - AllowedMethods: [PUT, GET]
+            AllowedOrigins: [!Ref CorsAllowedOrigin]
+            AllowedHeaders: ["*"]
+            MaxAge: 3000
+      LifecycleConfiguration:
+        Rules:
+          - Id: expire-listing-photos
+            Status: Enabled
+            Prefix: listings/
+            ExpirationInDays: !Ref PhotoRetentionDays
+
+  PhotoBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref PhotoBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: "*"
+            Action: "s3:*"
+            Resource:
+              - !GetAtt PhotoBucket.Arn
+              - !Sub "${PhotoBucket.Arn}/*"
+            Condition:
+              Bool:
+                aws:SecureTransport: "false"
+
+  # --------------------------------------------------------------- SNS ---
+  AllocationTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      DisplayName: FoodBridge
+
+  OpsEmailSubscription:
+    Type: AWS::SNS::Subscription
+    Condition: HasNotificationEmail
+    Properties:
+      TopicArn: !Ref AllocationTopic
+      Protocol: email
+      Endpoint: !Ref NotificationEmail
+
+  # --------------------------------------------------- Secrets Manager ---
+  DbSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Description: FoodBridge RDS credentials (host, port and dbname are added by the attachment below)
+      GenerateSecretString:
+        SecretStringTemplate: '{"username": "foodbridge"}'
+        GenerateStringKey: password
+        PasswordLength: 32
+        ExcludeCharacters: "\"@/\\'"
+
+  DbSecretAttachment:
+    Type: AWS::SecretsManager::SecretTargetAttachment
+    Properties:
+      SecretId: !Ref DbSecret
+      TargetId: !Ref Database
+      TargetType: AWS::RDS::DBInstance
+
+  # --------------------------------------------------------- Network ---
+  AppSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: FoodBridge app servers (attach to the Elastic Beanstalk instances)
+      VpcId: !Ref VpcId
+
+  DbSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: FoodBridge database - PostgreSQL from the app servers only
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 5432
+          ToPort: 5432
+          SourceSecurityGroupId: !Ref AppSecurityGroup
+
+  DbSubnetGroup:
+    Type: AWS::RDS::DBSubnetGroup
+    Properties:
+      DBSubnetGroupDescription: FoodBridge database subnets
+      SubnetIds: !Ref SubnetIds
+
+  # ---------------------------------------------------------------- RDS ---
+  Database:
+    Type: AWS::RDS::DBInstance
+    DeletionPolicy: Snapshot
+    UpdateReplacePolicy: Snapshot
+    Properties:
+      Engine: postgres
+      EngineVersion: !Ref DbEngineVersion
+      DBInstanceClass: !Ref DbInstanceClass
+      AllocatedStorage: !Ref DbAllocatedStorage
+      StorageType: gp3
+      StorageEncrypted: true
+      DBName: foodbridge
+      MasterUsername: !Sub "{{resolve:secretsmanager:${DbSecret}:SecretString:username}}"
+      MasterUserPassword: !Sub "{{resolve:secretsmanager:${DbSecret}:SecretString:password}}"
+      DBSubnetGroupName: !Ref DbSubnetGroup
+      VPCSecurityGroups: [!GetAtt DbSecurityGroup.GroupId]
+      PubliclyAccessible: false
+      MultiAZ: false
+      BackupRetentionPeriod: 7
+      AutoMinorVersionUpgrade: true
+      DeletionProtection: !Ref DbDeletionProtection
+
+  # ---------------------------------------------------------------- IAM ---
+  AppRole:
+    Type: AWS::IAM::Role
+    Properties:
+      Description: Role assumed by the FoodBridge app servers
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub "arn:${AWS::Partition}:iam::aws:policy/AWSElasticBeanstalkWebTier"
+      Policies:
+        - PolicyName: foodbridge-app
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: SignPhotoUploadsAndDownloads
+                Effect: Allow
+                Action: [s3:PutObject, s3:GetObject]
+                Resource: !Sub "${PhotoBucket.Arn}/listings/*"
+              - Sid: PublishAllocationEvents
+                Effect: Allow
+                Action: sns:Publish
+                Resource: !Ref AllocationTopic
+              - Sid: ReadDatabaseCredentials
+                Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Ref DbSecret
+
+  AppInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles: [!Ref AppRole]
+
+Outputs:
+  PhotoBucketName:
+    Value: !Ref PhotoBucket
+  AllocationTopicArn:
+    Value: !Ref AllocationTopic
+  DbSecretArn:
+    Value: !Ref DbSecret
+  DbEndpoint:
+    Value: !GetAtt Database.Endpoint.Address
+  InstanceProfileName:
+    Description: Pass to `eb create --instance_profile`
+    Value: !Ref AppInstanceProfile
+  AppSecurityGroupId:
+    Description: Pass to `eb create --vpc.securitygroups`
+    Value: !GetAtt AppSecurityGroup.GroupId
+  EbEnvironmentVariables:
+    Description: Pass to `eb create --envvars` (or `eb setenv`)
+    Value: !Sub "SPRING_PROFILES_ACTIVE=prod,PORT=5000,FOODBRIDGE_AWS_REGION=${AWS::Region},FOODBRIDGE_AWS_PHOTO_BUCKET=${PhotoBucket},FOODBRIDGE_AWS_TOPIC_ARN=${AllocationTopic},FOODBRIDGE_AWS_DB_SECRET_ID=${DbSecret}"

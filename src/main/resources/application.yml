@@ -1,0 +1,56 @@
+# =====================================================================
+# FoodBridge configuration. Every value can be overridden with an
+# environment variable, e.g. foodbridge.aws.photo-bucket -> FOODBRIDGE_AWS_PHOTO_BUCKET
+# =====================================================================
+spring:
+  application:
+    name: foodbridge
+  datasource:
+    # Default: in-memory H2 in PostgreSQL mode, so the app runs with zero setup.
+    # Point DB_URL at PostgreSQL (docker compose / AWS RDS) for real use.
+    url: ${DB_URL:jdbc:h2:mem:foodbridge;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DEFAULT_NULL_ORDERING=HIGH;DB_CLOSE_DELAY=-1}
+    username: ${DB_USERNAME:sa}
+    password: ${DB_PASSWORD:}
+  flyway:
+    locations: classpath:db/migration
+  threads:
+    virtual:
+      enabled: true
+
+server:
+  port: ${PORT:8080}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      probes:
+        enabled: true
+
+springdoc:
+  swagger-ui:
+    path: /swagger-ui.html
+
+foodbridge:
+  zone: Asia/Kolkata               # defines "today" for recipients' daily capacity
+  matching:
+    scheduler-enabled: false       # true in the prod profile
+    interval: PT5M
+    default-strategy: MIN_COST_FLOW
+    average-speed-kmph: 20         # city traffic
+    handling-minutes: 15           # pickup + packing + hand-over
+    safety-margin-minutes: 30      # food must arrive this long before it expires
+    max-radius-km: 15
+    urgency-meters-per-minute: 20  # 1 minute of shelf life ~ 20 m of travel
+    lock-lease: PT2M
+  impact:
+    kg-food-per-meal: 0.4
+    kg-co2e-per-kg-food: 2.5
+  aws:
+    enabled: false                 # true in the prod profile
+    presign-ttl: PT15M
+    # region, photo-bucket, topic-arn and db-secret-id come from environment
+    # variables in production (see README "Deploying to AWS").

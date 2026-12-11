@@ -1,0 +1,343 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FoodBridge dashboard</title>
+<style>
+  .viz-root {
+    color-scheme: light;
+    --page: #f9f9f9; --surface-1: #ffffff; --text-primary: #191919; --text-secondary: #666666;
+    --grid: #e7e7e7; --axis: #c2c2c2; --border: rgba(11,11,11,0.10);
+    --accent: #257de0; --accent-track: #cce3fd; --muted-mark: #8c8c8c; --good: #006c10;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:where(:not([data-theme="light"])) .viz-root {
+      color-scheme: dark;
+      --page: #0b0b0b; --surface-1: #191919; --text-primary: #efefef; --text-secondary: #9c9c9c;
+      --grid: #303030; --axis: #474747; --border: rgba(255,255,255,0.10);
+      --accent: #338ced; --accent-track: #0e3d7e; --muted-mark: #7a7a7a; --good: #53c556;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; }
+  .viz-root { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--page);
+    color: var(--text-primary); min-height: 100vh; padding: 24px clamp(16px, 4vw, 48px) 48px; }
+  header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 16px; margin-bottom: 20px; }
+  h1 { font-size: 22px; margin: 0; }
+  h2 { font-size: 15px; margin: 0 0 4px; }
+  .sub { color: var(--text-secondary); font-size: 13px; margin: 0 0 12px; }
+  header a { color: var(--text-secondary); font-size: 13px; }
+  .controls { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; margin-bottom: 20px; }
+  .controls label { font-size: 13px; color: var(--text-secondary); display: flex; gap: 6px; align-items: center; }
+  input, select, button { font: inherit; font-size: 13px; padding: 6px 10px; border-radius: 6px;
+    border: 1px solid var(--axis); background: var(--surface-1); color: var(--text-primary); }
+  input[type=number] { width: 76px; }
+  button { cursor: pointer; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  .status-line { font-size: 13px; color: var(--text-secondary); min-height: 18px; }
+  .grid { display: grid; gap: 16px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .grid.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  @media (max-width: 860px) { .grid, .grid.three { grid-template-columns: minmax(0, 1fr); } }
+  .card { background: var(--surface-1); border: 1px solid var(--border); border-radius: 12px; padding: 16px 18px; }
+  .card.wide { grid-column: 1 / -1; }
+  .kpis { display: flex; flex-wrap: wrap; gap: 28px 40px; align-items: flex-end; }
+  .hero .value { font-size: 56px; font-weight: 600; line-height: 1; }
+  .tile .value { font-size: 24px; font-weight: 600; }
+  .label { font-size: 13px; color: var(--text-secondary); margin-bottom: 6px; }
+  .note { font-size: 12px; color: var(--text-secondary); margin-top: 10px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th { text-align: left; font-weight: 600; color: var(--text-secondary); border-bottom: 1px solid var(--grid); padding: 6px 8px 6px 0; }
+  td { border-bottom: 1px solid var(--grid); padding: 6px 8px 6px 0; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  details summary { font-size: 12px; color: var(--text-secondary); cursor: pointer; margin-top: 8px; }
+  svg text { fill: var(--text-secondary); font-size: 11px; font-variant-numeric: tabular-nums; }
+  svg .value-label { fill: var(--text-primary); font-weight: 600; }
+  .bar { fill: var(--accent); }
+  .bar-hit { fill: transparent; cursor: default; }
+  .bar-hit:hover + .bar, .bar-hit:focus + .bar { opacity: 0.8; }
+  .bar-hit:focus { outline: none; }
+  .tooltip { position: fixed; pointer-events: none; background: var(--surface-1); border: 1px solid var(--border);
+    box-shadow: 0 4px 16px rgba(0,0,0,0.12); border-radius: 8px; padding: 8px 10px; font-size: 12px; display: none; z-index: 10; }
+  .tooltip strong { display: block; font-size: 15px; color: var(--text-primary); }
+  .tooltip span { color: var(--text-secondary); }
+  .hbars { display: grid; grid-template-columns: minmax(120px, max-content) 1fr; gap: 10px 12px; align-items: center; font-size: 13px; }
+  .hbar-track { position: relative; height: 12px; }
+  .hbar { height: 12px; border-radius: 0 4px 4px 0; }
+  .hbar.accent { background: var(--accent); }
+  .hbar.muted { background: var(--muted-mark); }
+  .hbar-row { display: flex; align-items: center; gap: 8px; }
+  .hbar-row .v { font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; min-width: 64px; text-align: right; }
+  .meter { height: 8px; border-radius: 4px; background: var(--accent-track); overflow: hidden; flex: 1; min-width: 80px; }
+  .meter > div { height: 100%; background: var(--accent); border-radius: 4px; }
+  .pill { font-size: 11px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--axis); white-space: nowrap; }
+  .delta-good { color: var(--good); font-weight: 600; }
+  .actions button { padding: 3px 8px; font-size: 12px; white-space: nowrap; }
+</style>
+</head>
+<body>
+<div class="viz-root">
+  <header>
+    <h1>FoodBridge</h1>
+    <span class="sub" style="margin:0">Routing surplus food to people before it spoils</span>
+    <a href="/swagger-ui.html">API docs</a>
+  </header>
+
+  <div class="controls" aria-label="Actions">
+    <label>Strategy
+      <select id="strategy">
+        <option value="MIN_COST_FLOW">Min-cost max-flow (optimal)</option>
+        <option value="GREEDY_EDF">Greedy, earliest deadline first</option>
+      </select>
+    </label>
+    <button class="primary" id="run">Run matching now</button>
+    <span class="status-line" id="run-status" role="status"></span>
+  </div>
+
+  <div class="grid">
+    <section class="card wide" aria-labelledby="impact-h">
+      <h2 id="impact-h">Impact so far</h2>
+      <p class="sub" id="impact-sub"></p>
+      <div class="kpis" id="kpis"></div>
+    </section>
+
+    <section class="card" aria-labelledby="daily-h">
+      <h2 id="daily-h">Meals rescued per day</h2>
+      <p class="sub">Last 14 days, allocations not cancelled</p>
+      <div id="daily-chart"></div>
+      <details><summary>Show as table</summary><table id="daily-table"></table></details>
+    </section>
+
+    <section class="card" aria-labelledby="load-h">
+      <h2 id="load-h">Recipient capacity used today</h2>
+      <p class="sub">Meals sent today ÷ daily capacity</p>
+      <div class="hbars" id="load"></div>
+    </section>
+
+    <section class="card wide" aria-labelledby="sim-h">
+      <h2 id="sim-h">Algorithm benchmark: greedy vs min-cost max-flow</h2>
+      <p class="sub">Same synthetic city, same constraints. Nothing is saved.</p>
+      <div class="controls" style="margin-bottom:12px">
+        <label>Listings <input type="number" id="sim-l" value="80" min="1" max="1000"></label>
+        <label>Recipients <input type="number" id="sim-r" value="40" min="1" max="300"></label>
+        <label>Seed <input type="number" id="sim-s" value="1"></label>
+        <button id="sim-run">Simulate</button>
+      </div>
+      <div class="grid three" style="gap:24px" id="sim"></div>
+      <p class="note" id="sim-note"></p>
+    </section>
+
+    <section class="card" aria-labelledby="board-h">
+      <h2 id="board-h">Donor leaderboard</h2>
+      <p class="sub">Ranked by meals rescued (SQL window function RANK)</p>
+      <table id="board"></table>
+    </section>
+
+    <section class="card" aria-labelledby="alloc-h">
+      <h2 id="alloc-h">Latest allocations</h2>
+      <p class="sub">Pick up and deliver to complete the journey</p>
+      <table id="allocs"></table>
+    </section>
+  </div>
+  <div class="tooltip" id="tooltip" role="tooltip"></div>
+</div>
+
+<script>
+const api = (path, opts) => fetch('/api' + path, opts).then(async r => {
+  const body = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(body.detail || r.statusText);
+  return body;
+});
+const fmt = n => Number(n).toLocaleString('en-IN', { maximumFractionDigits: 1 });
+const el = (tag, attrs = {}, ...children) => {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === 'class') node.className = v; else node.setAttribute(k, v);
+  }
+  for (const c of children) node.append(c instanceof Node ? c : document.createTextNode(String(c)));
+  return node;
+};
+const tip = document.getElementById('tooltip');
+function showTip(evt, value, label) {
+  tip.replaceChildren(el('strong', {}, value), el('span', {}, label));
+  const rect = evt.target.getBoundingClientRect();
+  const x = evt.clientX ?? (rect.left + rect.width / 2);
+  const y = evt.clientY ?? rect.top;
+  tip.style.display = 'block';
+  tip.style.left = Math.min(x + 12, window.innerWidth - tip.offsetWidth - 8) + 'px';
+  tip.style.top = (y - tip.offsetHeight - 12) + 'px';
+}
+const hideTip = () => { tip.style.display = 'none'; };
+
+async function loadImpact() {
+  const d = await api('/analytics/impact');
+  const t = d.totals;
+  const tile = (label, value, cls = 'tile') => el('div', { class: cls }, el('div', { class: 'label' }, label), el('div', { class: 'value' }, value));
+  document.getElementById('kpis').replaceChildren(
+    tile('Meals rescued', fmt(t.mealsRescued), 'hero'),
+    tile('Rescue rate', d.rescueRatePct + '%'),
+    tile('CO₂e avoided', fmt(d.co2eAvoidedKg) + ' kg'),
+    tile('Food saved', fmt(d.foodSavedKg) + ' kg'),
+    tile('Recipients served', fmt(t.recipientsServed)),
+    tile('Avg. time to match', t.avgMinutesToFirstMatch == null ? '–' : fmt(t.avgMinutesToFirstMatch) + ' min'));
+  document.getElementById('impact-sub').textContent =
+    `${fmt(t.mealsPosted)} meals posted by ${t.activeDonors} donors · ${fmt(t.mealsWasted)} meals expired unclaimed · assumes ${d.assumptions}`;
+}
+
+function niceMax(v) {
+  if (v <= 0) return 10;
+  const p = Math.pow(10, Math.floor(Math.log10(v)));
+  return [1, 2, 2.5, 5, 10].map(m => m * p).find(m => m >= v);
+}
+
+async function loadDaily() {
+  const rows = await api('/analytics/daily?days=14');
+  const box = document.getElementById('daily-chart');
+  const table = document.getElementById('daily-table');
+  table.replaceChildren(el('tr', {}, el('th', {}, 'Day'), el('th', { class: 'num' }, 'Meals'),
+    el('th', { class: 'num' }, 'Running total'), el('th', { class: 'num' }, '7-day avg')));
+  rows.forEach(r => table.append(el('tr', {}, el('td', {}, r.day), el('td', { class: 'num' }, fmt(r.meals)),
+    el('td', { class: 'num' }, fmt(r.cumulativeMeals)), el('td', { class: 'num' }, fmt(r.movingAvg7d)))));
+  if (!rows.length) { box.replaceChildren(el('p', { class: 'sub' }, 'No rescues yet. Run matching.')); return; }
+
+  const W = Math.max(300, box.clientWidth), H = 220, m = { t: 18, r: 8, b: 26, l: 40 };
+  const pw = W - m.l - m.r, ph = H - m.t - m.b;
+  const max = niceMax(Math.max(...rows.map(r => r.meals)));
+  const band = pw / rows.length, bw = Math.min(24, band * 0.6);
+  const ns = 'http://www.w3.org/2000/svg';
+  const s = (tag, a) => { const n = document.createElementNS(ns, tag); for (const k in a) n.setAttribute(k, a[k]); return n; };
+  const svg = s('svg', { viewBox: `0 0 ${W} ${H}`, width: W, height: H, role: 'img',
+    'aria-label': `Column chart of meals rescued per day over ${rows.length} days` });
+  for (let i = 0; i <= 4; i++) {
+    const v = max * i / 4, y = m.t + ph - ph * i / 4;
+    svg.append(s('line', { x1: m.l, x2: W - m.r, y1: y, y2: y, stroke: i ? 'var(--grid)' : 'var(--axis)', 'stroke-width': 1 }));
+    const t = s('text', { x: m.l - 6, y: y + 4, 'text-anchor': 'end' }); t.textContent = fmt(v); svg.append(t);
+  }
+  rows.forEach((r, i) => {
+    const h = ph * r.meals / max, x = m.l + band * i + (band - bw) / 2, y = m.t + ph - h, base = m.t + ph, rr = Math.min(4, h);
+    const hit = s('rect', { class: 'bar-hit', x: m.l + band * i, y: m.t, width: band, height: ph, tabindex: 0,
+      'aria-label': `${r.day}: ${r.meals} meals` });
+    const label = `${new Date(r.day + 'T00:00').toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })} · ${r.recipients} recipients`;
+    hit.addEventListener('pointermove', e => showTip(e, fmt(r.meals) + ' meals', label));
+    hit.addEventListener('focus', e => showTip(e, fmt(r.meals) + ' meals', label));
+    hit.addEventListener('pointerleave', hideTip); hit.addEventListener('blur', hideTip);
+    svg.append(hit, s('path', { class: 'bar', d: `M${x},${base} V${y + rr} Q${x},${y} ${x + rr},${y} H${x + bw - rr} Q${x + bw},${y} ${x + bw},${y + rr} V${base} Z` }));
+    if (i === 0 || i === rows.length - 1 || rows.length <= 7) {
+      const d = s('text', { x: x + bw / 2, y: H - 8, 'text-anchor': 'middle' });
+      d.textContent = new Date(r.day + 'T00:00').toLocaleDateString('en-IN', { day: 'numeric', month: 'short' });
+      svg.append(d);
+    }
+    if (i === rows.length - 1) {
+      const v = s('text', { class: 'value-label', x: x + bw / 2, y: y - 5, 'text-anchor': 'middle' });
+      v.textContent = fmt(r.meals); svg.append(v);
+    }
+  });
+  box.replaceChildren(svg);
+}
+
+async function loadLoad() {
+  const rows = await api('/analytics/recipient-load');
+  const box = document.getElementById('load');
+  box.replaceChildren();
+  rows.forEach(r => {
+    const pct = Math.min(100, Number(r.utilizationPct));
+    box.append(el('div', {}, r.name),
+      el('div', { class: 'hbar-row', title: `${r.mealsToday} of ${r.dailyCapacity} meals` },
+        el('div', { class: 'meter', role: 'meter', 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-valuenow': pct,
+          'aria-label': r.name }, Object.assign(el('div'), { style: `width:${pct}%` })),
+        el('span', { class: 'v' }, `${fmt(r.utilizationPct)}%`)));
+  });
+}
+
+function barPair(title, rows, unit, bestLow) {
+  const max = Math.max(...rows.map(r => r.value)) || 1;
+  const wrap = el('div', {}, el('div', { class: 'label' }, title));
+  const g = el('div', { class: 'hbars' });
+  rows.forEach(r => {
+    const bar = el('div', { class: 'hbar ' + (r.accent ? 'accent' : 'muted') });
+    bar.style.width = (100 * r.value / max) + '%';
+    g.append(el('div', {}, r.name), el('div', { class: 'hbar-row' },
+      el('div', { class: 'hbar-track', style: 'flex:1' }, bar), el('span', { class: 'v' }, fmt(r.value) + unit)));
+  });
+  wrap.append(g);
+  return wrap;
+}
+
+async function loadSimulation() {
+  const q = `listings=${simL.value}&recipients=${simR.value}&seed=${simS.value}`;
+  const box = document.getElementById('sim');
+  box.style.opacity = 0.5;
+  try {
+    const d = await api('/matching/simulate?' + q);
+    const greedy = d.strategies.find(s => s.strategy === 'GREEDY_EDF');
+    const opt = d.strategies.find(s => s.strategy === 'MIN_COST_FLOW');
+    const rows = (pick) => [
+      { name: 'Greedy (EDF)', value: pick(greedy), accent: false },
+      { name: 'Min-cost max-flow', value: pick(opt), accent: true }];
+    box.replaceChildren(
+      barPair('Meals saved', rows(s => s.mealsAllocated), ''),
+      barPair('Rescue rate', rows(s => s.rescueRatePct), '%'),
+      barPair('Travel per meal', rows(s => s.kmPerMeal), ' km'));
+    const note = document.getElementById('sim-note');
+    note.replaceChildren(
+      el('span', { class: 'delta-good' }, `+${fmt(d.extraMealsSavedByOptimal)} meals`),
+      ` saved by the optimal algorithm, at ${fmt(opt.kmPerMeal)} km per meal instead of ${fmt(greedy.kmPerMeal)}. ` +
+      `${fmt(d.mealsAvailable)} meals, ${fmt(d.totalRecipientCapacity)} capacity, ${fmt(d.feasibleRoutes)} feasible routes. ` +
+      `Solver time: greedy ${fmt(greedy.runtimeMs)} ms, min-cost flow ${fmt(opt.runtimeMs)} ms.`);
+  } catch (e) {
+    document.getElementById('sim-note').textContent = e.message;
+  } finally { box.style.opacity = 1; }
+}
+
+async function loadBoard() {
+  const rows = await api('/analytics/leaderboard?limit=7');
+  const t = document.getElementById('board');
+  t.replaceChildren(el('tr', {}, el('th', { class: 'num' }, '#'), el('th', {}, 'Donor'),
+    el('th', { class: 'num' }, 'Rescued'), el('th', { class: 'num' }, 'Wasted'), el('th', { class: 'num' }, 'Rate')));
+  rows.forEach(r => t.append(el('tr', {}, el('td', { class: 'num' }, r.rank), el('td', {}, r.name),
+    el('td', { class: 'num' }, fmt(r.mealsRescued)), el('td', { class: 'num' }, fmt(r.mealsWasted)),
+    el('td', { class: 'num' }, r.rescueRatePct == null ? '–' : r.rescueRatePct + '%'))));
+}
+
+async function loadAllocations() {
+  const rows = await api('/allocations?limit=8');
+  const t = document.getElementById('allocs');
+  t.replaceChildren(el('tr', {}, el('th', {}, 'Food'), el('th', {}, 'To'), el('th', { class: 'num' }, 'Meals'),
+    el('th', { class: 'num' }, 'km'), el('th', {}, 'Status'), el('th', {}, '')));
+  rows.forEach(a => {
+    const actions = el('td', { class: 'actions' });
+    const next = a.status === 'PENDING' ? 'pickup' : a.status === 'PICKED_UP' ? 'deliver' : null;
+    if (next) {
+      const b = el('button', {}, next === 'pickup' ? 'Pick up' : 'Deliver');
+      b.addEventListener('click', async () => { await api(`/allocations/${a.id}/${next}`, { method: 'POST' }); refresh(); });
+      actions.append(b);
+    }
+    t.append(el('tr', {}, el('td', {}, a.listingTitle), el('td', {}, a.recipientName),
+      el('td', { class: 'num' }, a.meals), el('td', { class: 'num' }, fmt(a.distanceKm)),
+      el('td', {}, el('span', { class: 'pill' }, a.status.replace('_', ' ').toLowerCase())), actions));
+  });
+}
+
+const simL = document.getElementById('sim-l'), simR = document.getElementById('sim-r'), simS = document.getElementById('sim-s');
+document.getElementById('sim-run').addEventListener('click', loadSimulation);
+document.getElementById('run').addEventListener('click', async () => {
+  const status = document.getElementById('run-status');
+  status.textContent = 'Running…';
+  try {
+    const r = await api('/matching/run?strategy=' + document.getElementById('strategy').value, { method: 'POST' });
+    status.textContent = r.status === 'COMPLETED'
+      ? `Allocated ${r.mealsAllocated} of ${r.mealsAvailable} meals (${r.rescueRatePct}%) in ${r.allocationsCreated} allocations, ${r.kmPerMeal} km per meal.`
+      : r.message;
+    refresh();
+  } catch (e) { status.textContent = e.message; }
+});
+
+function refresh() {
+  return Promise.all([loadImpact(), loadDaily(), loadLoad(), loadBoard(), loadAllocations()])
+    .catch(e => { document.getElementById('run-status').textContent = 'Could not load data: ' + e.message; });
+}
+refresh();
+loadSimulation();
+</script>
+</body>
+</html>

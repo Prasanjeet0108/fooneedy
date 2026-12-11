@@ -1,0 +1,15 @@
+# Production profile (AWS Elastic Beanstalk / ECS). Set SPRING_PROFILES_ACTIVE=prod.
+spring:
+  datasource:
+    # Credentials normally come from Secrets Manager (FOODBRIDGE_AWS_DB_SECRET_ID).
+    # Never fall back to an in-memory database in production: fail at startup instead.
+    url: ${DB_URL:}
+    embedded-database-connection: none
+foodbridge:
+  matching:
+    scheduler-enabled: true
+  aws:
+    enabled: true
+logging:
+  level:
+    com.foodbridge: INFO
